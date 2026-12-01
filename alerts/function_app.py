@@ -113,7 +113,9 @@ def get_rows_from_json(rows_as_json):
 def normalise_service_name(service_name):
     if service_name == "finrem-citizen-ui":
         return "finrem-citizen-ui"
-    return "finrem-cos"
+    if service_name == "finrem-cos":
+        return "finrem-cos"
+    return "other"
 
 
 # Function to get the unique operation IDs from the table rows (operations often raise several exceptions)
@@ -150,7 +152,7 @@ def get_counts(rows, operation_ids):
 
 
 def get_service_counts(rows):
-    counts = {"finrem-citizen-ui": 0, "finrem-cos": 0}
+    counts = {"finrem-citizen-ui": 0, "finrem-cos": 0, "other": 0}
     for row in rows:
         service = normalise_service_name(row.source_service)
         counts[service] += 1
@@ -210,7 +212,7 @@ def build_service_section(service_name, error_blocks):
     return blocks
 
 
-def generate_message(cui_errors, cos_errors, error_counts, service_counts):
+def generate_message(cui_errors, cos_errors, other_errors, error_counts, service_counts):
     blocks = [
         {
             "type": "header",
@@ -241,11 +243,19 @@ def generate_message(cui_errors, cos_errors, error_counts, service_counts):
             ]
         },
         {
+            "type": "section",
+            "fields": [
+                {"type": "mrkdwn", "text": "*other errors*"},
+                {"type": "mrkdwn", "text": f"{service_counts['other']}"}
+            ]
+        },
+        {
             "type": "divider"
         }
     ]
     blocks.extend(build_service_section("finrem-citizen-ui", cui_errors))
     blocks.extend(build_service_section("finrem-cos", cos_errors))
+    blocks.extend(build_service_section("other", other_errors))
     message = {"blocks": blocks}
 
     return message
@@ -263,7 +273,7 @@ def build_error_table(rows):
 
 
 def group_errors_by_service(rows):
-    grouped_errors = {"finrem-citizen-ui": [], "finrem-cos": []}
+    grouped_errors = {"finrem-citizen-ui": [], "finrem-cos": [], "other": []}
     for row in rows:
         service = normalise_service_name(row.source_service)
         row.source_service = service
@@ -292,7 +302,8 @@ def trigger_function(AzureTimerTrigger: func.TimerRequest) -> None:
     grouped_errors = group_errors_by_service(all_classes)
     cui_error_data = build_error_table(grouped_errors["finrem-citizen-ui"])
     cos_error_data = build_error_table(grouped_errors["finrem-cos"])
-    built_message = generate_message(cui_error_data, cos_error_data, counts, service_counts)
+    other_error_data = build_error_table(grouped_errors["other"])
+    built_message = generate_message(cui_error_data, cos_error_data, other_error_data, counts, service_counts)
 
     response_from_slack = requests.post(slack_webhook_url, json=built_message)
     if response_from_slack.raise_for_status() is not None:
