@@ -232,14 +232,14 @@ def generate_message(cui_errors, cos_errors, other_errors, service_error_counts,
             "fields": [
                 {
                     "type": "mrkdwn",
-                    "text": "*Errors*\n"
+                    "text": "*Number of errors*\n"
                             f"CUI: {service_error_counts['finrem-citizen-ui']}\n"
                             f"COS: {service_error_counts['finrem-cos']}\n"
                             f"Other: {service_error_counts['other']}"
                 },
                 {
                     "type": "mrkdwn",
-                    "text": "*Unique Operations*\n"
+                    "text": "*Number of unique operations*\n"
                             f"CUI: {service_operation_counts['finrem-citizen-ui']}\n"
                             f"COS: {service_operation_counts['finrem-cos']}\n"
                             f"Other: {service_operation_counts['other']}"
@@ -261,10 +261,10 @@ def generate_message(cui_errors, cos_errors, other_errors, service_error_counts,
 # Function to build the Slack table of errors
 def build_error_table(rows):
     output = []
-    for j in rows:
+    for i, j in enumerate(rows):
         output.append({"type": "section",
                        "fields": [{"type": "mrkdwn", "text": f'{j.error_type}'},
-                                   {"type": "mrkdwn", "text": f'<{j.azure_link}|{j.operation_id}>'}]
+                                  {"type": "mrkdwn", "text": f'<{j.azure_link}|{j.operation_id}>'}]
                        })
     return output
 
