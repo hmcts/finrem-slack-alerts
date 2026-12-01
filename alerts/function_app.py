@@ -12,6 +12,18 @@ from azure.identity import DefaultAzureCredential
 from azure.keyvault.secrets import SecretClient
 from azure.monitor.query import LogsQueryClient, LogsQueryStatus
 
+FINREM_CUI_ROLE_NAME = "finrem-citizen-ui"
+FINREM_COS_ROLE_NAME = "finrem-case-orchestration-service"
+FINREM_KNOWN_ROLE_NAMES = {FINREM_CUI_ROLE_NAME, FINREM_COS_ROLE_NAME}
+
+OTHER_ROLE_NAME = "other"
+
+SERVICE_DISPLAY_NAMES = {
+    FINREM_CUI_ROLE_NAME: "CUI",
+    FINREM_COS_ROLE_NAME: "COS",
+    OTHER_ROLE_NAME: "Other",
+}
+
 key_vault_url = "https://finrem-slack-alerts.vault.azure.net/"
 
 # Authenticates using azure
@@ -111,11 +123,9 @@ def get_rows_from_json(rows_as_json):
 
 
 def normalise_service_name(service_name):
-    if service_name == "finrem-citizen-ui":
-        return "finrem-citizen-ui"
-    if service_name in ("finrem-cos", "finrem-case-orchestration-service"):
-        return "finrem-cos"
-    return "other"
+    if service_name in FINREM_KNOWN_ROLE_NAMES:
+        return service_name
+    return OTHER_ROLE_NAME
 
 
 # Function to get the unique operation IDs from the table rows (operations often raise several exceptions)
@@ -147,7 +157,7 @@ def get_unique_operation_ids(list_of_errors):
 
 
 def get_service_error_counts(rows):
-    counts = {"finrem-citizen-ui": 0, "finrem-cos": 0, "other": 0}
+    counts = {FINREM_CUI_ROLE_NAME: 0, FINREM_COS_ROLE_NAME: 0, OTHER_ROLE_NAME: 0}
     for row in rows:
         service = normalise_service_name(row.source_service)
         counts[service] += 1
@@ -155,7 +165,7 @@ def get_service_error_counts(rows):
 
 
 def get_service_unique_operation_counts(rows):
-    service_operations = {"finrem-citizen-ui": set(), "finrem-cos": set(), "other": set()}
+    service_operations = {FINREM_CUI_ROLE_NAME: set(), FINREM_COS_ROLE_NAME: set(), OTHER_ROLE_NAME: set()}
     for row in rows:
         service = normalise_service_name(row.source_service)
         service_operations[service].add(row.operation_id)
@@ -194,12 +204,14 @@ def build_service_section(service_name, error_blocks):
     if not error_blocks:
         return []
 
+    display_name = SERVICE_DISPLAY_NAMES.get(service_name, service_name)
+
     blocks = [
         {
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f"*{service_name} exceptions*"
+                "text": f"*{display_name} exceptions*"
             }
         },
         {
@@ -233,16 +245,16 @@ def generate_message(cui_errors, cos_errors, other_errors, service_error_counts,
                 {
                     "type": "mrkdwn",
                     "text": "*Number of errors*\n"
-                            f"CUI: {service_error_counts['finrem-citizen-ui']}\n"
-                            f"COS: {service_error_counts['finrem-cos']}\n"
-                            f"Other: {service_error_counts['other']}"
+                            f"CUI: {service_error_counts[FINREM_CUI_ROLE_NAME]}\n"
+                            f"COS: {service_error_counts[FINREM_COS_ROLE_NAME]}\n"
+                            f"Other: {service_error_counts[OTHER_ROLE_NAME]}"
                 },
                 {
                     "type": "mrkdwn",
                     "text": "*Number of unique operations*\n"
-                            f"CUI: {service_operation_counts['finrem-citizen-ui']}\n"
-                            f"COS: {service_operation_counts['finrem-cos']}\n"
-                            f"Other: {service_operation_counts['other']}"
+                            f"CUI: {service_operation_counts[FINREM_CUI_ROLE_NAME]}\n"
+                            f"COS: {service_operation_counts[FINREM_COS_ROLE_NAME]}\n"
+                            f"Other: {service_operation_counts[OTHER_ROLE_NAME]}"
                 }
             ]
         },
@@ -250,9 +262,9 @@ def generate_message(cui_errors, cos_errors, other_errors, service_error_counts,
             "type": "divider"
         }
     ]
-    blocks.extend(build_service_section("finrem-citizen-ui", cui_errors))
-    blocks.extend(build_service_section("finrem-cos", cos_errors))
-    blocks.extend(build_service_section("other", other_errors))
+    blocks.extend(build_service_section(FINREM_CUI_ROLE_NAME, cui_errors))
+    blocks.extend(build_service_section(FINREM_COS_ROLE_NAME, cos_errors))
+    blocks.extend(build_service_section(OTHER_ROLE_NAME, other_errors))
     message = {"blocks": blocks}
 
     return message
@@ -270,7 +282,7 @@ def build_error_table(rows):
 
 
 def group_errors_by_service(rows):
-    grouped_errors = {"finrem-citizen-ui": [], "finrem-cos": [], "other": []}
+    grouped_errors = {FINREM_CUI_ROLE_NAME: [], FINREM_COS_ROLE_NAME: [], OTHER_ROLE_NAME: []}
     for row in rows:
         service = normalise_service_name(row.source_service)
         row.source_service = service
@@ -296,10 +308,12 @@ def trigger_function(AzureTimerTrigger: func.TimerRequest) -> None:
     all_classes = unique_exceptions(rows)
     service_error_counts = get_service_error_counts(rows)
     service_operation_counts = get_service_unique_operation_counts(rows)
+
     grouped_errors = group_errors_by_service(all_classes)
-    cui_error_data = build_error_table(grouped_errors["finrem-citizen-ui"])
-    cos_error_data = build_error_table(grouped_errors["finrem-cos"])
-    other_error_data = build_error_table(grouped_errors["other"])
+    cui_error_data = build_error_table(grouped_errors[FINREM_CUI_ROLE_NAME])
+    cos_error_data = build_error_table(grouped_errors[FINREM_COS_ROLE_NAME])
+    other_error_data = build_error_table(grouped_errors[OTHER_ROLE_NAME])
+
     built_message = generate_message(
         cui_error_data,
         cos_error_data,
