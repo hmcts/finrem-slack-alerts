@@ -111,9 +111,12 @@ def get_rows_from_json(rows_as_json):
 
 
 def normalise_service_name(service_name):
+    if not service_name:
+        return "other"
+
     if service_name == "finrem-citizen-ui":
         return "finrem-citizen-ui"
-    if service_name == "finrem-cos":
+    if service_name in ("finrem-cos", "finrem-case-orchestration-service"):
         return "finrem-cos"
     return "other"
 
