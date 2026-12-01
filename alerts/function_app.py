@@ -12,17 +12,17 @@ from azure.identity import DefaultAzureCredential
 from azure.keyvault.secrets import SecretClient
 from azure.monitor.query import LogsQueryClient, LogsQueryStatus
 
-# ApplicationInsights query
-query = """
-union
-    (app('finrem-prod').exceptions
-    | where timestamp > ago(5min)
-    | project timestamp, errorType = type, errorMessage = outerMessage, operation_Id),
-    (app('finrem-prod').traces
-    | where timestamp > ago(5min) and severityLevel == 3
-    | project timestamp, errorType = message, errorMessage = message, operation_Id)
-| order by timestamp desc
-"""
+FINREM_CUI_ROLE_NAME = "finrem-citizen-ui"
+FINREM_COS_ROLE_NAME = "finrem-case-orchestration-service"
+FINREM_KNOWN_ROLE_NAMES = {FINREM_CUI_ROLE_NAME, FINREM_COS_ROLE_NAME}
+
+OTHER_ROLE_NAME = "other"
+
+SERVICE_DISPLAY_NAMES = {
+    FINREM_CUI_ROLE_NAME: "CUI",
+    FINREM_COS_ROLE_NAME: "COS",
+    OTHER_ROLE_NAME: "Other",
+}
 
 key_vault_url = "https://finrem-slack-alerts.vault.azure.net/"
 
@@ -55,6 +55,7 @@ class ErrorLog:
     error_type: str
     error_message: str
     operation_id: str
+    source_service: str
     azure_link: str
 
     def to_dict(self):
@@ -63,6 +64,7 @@ class ErrorLog:
             "error_type": self.error_type,
             "error_message": self.error_message,
             "operation_id": self.operation_id,
+            "source_service": self.source_service,
             "azure_link": self.azure_link
         }
 
@@ -73,12 +75,12 @@ def query_application_insights():
     app('finrem-prod').exceptions
     | where timestamp > ago(5min)
     | where not (outerMessage has 'invalid csrf token' and operation_Name == 'POST /dynatraceSyntheticBeaconEndpoint')
-    | project timestamp, errorType = type, errorMessage = outerMessage, operation_Id),
+    | project timestamp, errorType = type, errorMessage = outerMessage, operation_Id, sourceService = cloud_RoleName),
 (
     app('finrem-prod').traces
     | where timestamp > ago(5min) and severityLevel == 3
     | where not (message has 'invalid csrf token' and operation_Name == 'POST /dynatraceSyntheticBeaconEndpoint')
-    | project timestamp, errorType = message, errorMessage = message, operation_Id
+    | project timestamp, errorType = message, errorMessage = message, operation_Id, sourceService = cloud_RoleName
 )
 | order by timestamp desc"""
 
@@ -120,6 +122,12 @@ def get_rows_from_json(rows_as_json):
     return error_logs
 
 
+def normalise_service_name(service_name):
+    if service_name in FINREM_KNOWN_ROLE_NAMES:
+        return service_name
+    return OTHER_ROLE_NAME
+
+
 # Function to get the unique operation IDs from the table rows (operations often raise several exceptions)
 def unique_exceptions(all_exceptions):
     # Sort by timestamp to ensure we get the first exception for each operation
@@ -136,6 +144,7 @@ def unique_exceptions(all_exceptions):
 
     # Add the Azure link to each unique error-causing operation
     for i in unique_logs:
+        i.source_service = normalise_service_name(i.source_service)
         azure_link = generate_azure_link(tenant_id, subscription_id, app_insights_resource_name, 'microsoft.insights',
                                          app_insights_resource_name, i.operation_id)
         i.azure_link = azure_link
@@ -147,9 +156,20 @@ def get_unique_operation_ids(list_of_errors):
     return list(set([row.operation_id for row in list_of_errors]))
 
 
-# Function to get the number of errors and unique operations
-def get_counts(rows, operation_ids):
-    return len(rows), len(operation_ids)
+def get_service_error_counts(rows):
+    counts = {FINREM_CUI_ROLE_NAME: 0, FINREM_COS_ROLE_NAME: 0, OTHER_ROLE_NAME: 0}
+    for row in rows:
+        service = normalise_service_name(row.source_service)
+        counts[service] += 1
+    return counts
+
+
+def get_service_unique_operation_counts(rows):
+    service_operations = {FINREM_CUI_ROLE_NAME: set(), FINREM_COS_ROLE_NAME: set(), OTHER_ROLE_NAME: set()}
+    for row in rows:
+        service = normalise_service_name(row.source_service)
+        service_operations[service].add(row.operation_id)
+    return {service: len(operation_ids) for service, operation_ids in service_operations.items()}
 
 
 # Function to perform further queries to get specific logs relating to a given operation ID
@@ -180,7 +200,34 @@ def compress_and_encode_query(query_str):
 
 
 # Function to generate the Slack message
-def generate_message(errors, error_counts):
+def build_service_section(service_name, error_blocks):
+    if not error_blocks:
+        return []
+
+    display_name = SERVICE_DISPLAY_NAMES.get(service_name, service_name)
+
+    blocks = [
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": f"*{display_name} exceptions*"
+            }
+        },
+        {
+            "type": "section",
+            "fields": [
+                {"type": "mrkdwn", "text": "*Initial Exception Type*"},
+                {"type": "mrkdwn", "text": "*Operation*"}
+            ]
+        }
+    ]
+    blocks.extend(error_blocks)
+    blocks.append({"type": "divider"})
+    return blocks
+
+
+def generate_message(cui_errors, cos_errors, other_errors, service_error_counts, service_operation_counts):
     blocks = [
         {
             "type": "header",
@@ -195,24 +242,29 @@ def generate_message(errors, error_counts):
         {
             "type": "section",
             "fields": [
-                {"type": "mrkdwn", "text": "*Number of errors*"},
-                {"type": "mrkdwn", "text": f"{error_counts[0]}"},
-                {"type": "mrkdwn", "text": "*Number of unique operations*"},
-                {"type": "mrkdwn", "text": f"{error_counts[1]}"}
+                {
+                    "type": "mrkdwn",
+                    "text": "*Number of errors*\n"
+                            f"CUI: {service_error_counts[FINREM_CUI_ROLE_NAME]}\n"
+                            f"COS: {service_error_counts[FINREM_COS_ROLE_NAME]}\n"
+                            f"Other: {service_error_counts[OTHER_ROLE_NAME]}"
+                },
+                {
+                    "type": "mrkdwn",
+                    "text": "*Number of unique operations*\n"
+                            f"CUI: {service_operation_counts[FINREM_CUI_ROLE_NAME]}\n"
+                            f"COS: {service_operation_counts[FINREM_COS_ROLE_NAME]}\n"
+                            f"Other: {service_operation_counts[OTHER_ROLE_NAME]}"
+                }
             ]
         },
         {
             "type": "divider"
-        },
-        {
-            "type": "section",
-            "fields": [
-                {"type": "mrkdwn", "text": "*Initial Exception Type*"},
-                {"type": "mrkdwn", "text": "*Operation*"}
-            ]
         }
     ]
-    blocks.extend(errors)
+    blocks.extend(build_service_section(FINREM_CUI_ROLE_NAME, cui_errors))
+    blocks.extend(build_service_section(FINREM_COS_ROLE_NAME, cos_errors))
+    blocks.extend(build_service_section(OTHER_ROLE_NAME, other_errors))
     message = {"blocks": blocks}
 
     return message
@@ -227,6 +279,15 @@ def build_error_table(rows):
                                   {"type": "mrkdwn", "text": f'<{j.azure_link}|{j.operation_id}>'}]
                        })
     return output
+
+
+def group_errors_by_service(rows):
+    grouped_errors = {FINREM_CUI_ROLE_NAME: [], FINREM_COS_ROLE_NAME: [], OTHER_ROLE_NAME: []}
+    for row in rows:
+        service = normalise_service_name(row.source_service)
+        row.source_service = service
+        grouped_errors[service].append(row)
+    return grouped_errors
 
 
 app = func.FunctionApp()
@@ -245,9 +306,21 @@ def trigger_function(AzureTimerTrigger: func.TimerRequest) -> None:
         return
     
     all_classes = unique_exceptions(rows)
-    counts = get_counts(rows, operation_ids)
-    error_data = build_error_table(all_classes)
-    built_message = generate_message(error_data, counts)
+    service_error_counts = get_service_error_counts(rows)
+    service_operation_counts = get_service_unique_operation_counts(rows)
+
+    grouped_errors = group_errors_by_service(all_classes)
+    cui_error_data = build_error_table(grouped_errors[FINREM_CUI_ROLE_NAME])
+    cos_error_data = build_error_table(grouped_errors[FINREM_COS_ROLE_NAME])
+    other_error_data = build_error_table(grouped_errors[OTHER_ROLE_NAME])
+
+    built_message = generate_message(
+        cui_error_data,
+        cos_error_data,
+        other_error_data,
+        service_error_counts,
+        service_operation_counts
+    )
 
     response_from_slack = requests.post(slack_webhook_url, json=built_message)
     if response_from_slack.raise_for_status() is not None:
