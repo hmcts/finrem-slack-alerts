@@ -228,6 +228,20 @@ def build_service_section(service_name, error_blocks):
 
 
 def generate_message(cui_errors, cos_errors, other_errors, service_error_counts, service_operation_counts):
+    error_count_lines = [
+        f"CUI: {service_error_counts[FINREM_CUI_ROLE_NAME]}",
+        f"COS: {service_error_counts[FINREM_COS_ROLE_NAME]}"
+    ]
+    if service_error_counts[OTHER_ROLE_NAME] != 0:
+        error_count_lines.append(f"Other: {service_error_counts[OTHER_ROLE_NAME]}")
+
+    operation_count_lines = [
+        f"CUI: {service_operation_counts[FINREM_CUI_ROLE_NAME]}",
+        f"COS: {service_operation_counts[FINREM_COS_ROLE_NAME]}"
+    ]
+    if service_operation_counts[OTHER_ROLE_NAME] != 0:
+        operation_count_lines.append(f"Other: {service_operation_counts[OTHER_ROLE_NAME]}")
+
     blocks = [
         {
             "type": "header",
@@ -244,17 +258,11 @@ def generate_message(cui_errors, cos_errors, other_errors, service_error_counts,
             "fields": [
                 {
                     "type": "mrkdwn",
-                    "text": "*Number of errors*\n"
-                            f"CUI: {service_error_counts[FINREM_CUI_ROLE_NAME]}\n"
-                            f"COS: {service_error_counts[FINREM_COS_ROLE_NAME]}\n"
-                            f"Other: {service_error_counts[OTHER_ROLE_NAME]}"
+                    "text": "*Number of errors*\n" + "\n".join(error_count_lines)
                 },
                 {
                     "type": "mrkdwn",
-                    "text": "*Number of unique operations*\n"
-                            f"CUI: {service_operation_counts[FINREM_CUI_ROLE_NAME]}\n"
-                            f"COS: {service_operation_counts[FINREM_COS_ROLE_NAME]}\n"
-                            f"Other: {service_operation_counts[OTHER_ROLE_NAME]}"
+                    "text": "*Number of unique operations*\n" + "\n".join(operation_count_lines)
                 }
             ]
         },
